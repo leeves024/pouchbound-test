@@ -616,7 +616,7 @@ const EVENTS = ['trap', 'ambush', 'elite', 'bet', 'fog', 'whim', 'mimic', 'spiri
 // 신의 주머니 (1층): 몬스터 5 + 이벤트 3 (함정 포함, 무작위). 5차 시뮬레이션의 황금비율
 const advBase = () => [...Array(5)].map(() => ({ k: 'monster' })).concat([0, 1, 2].map(() => ({ k: pick(EVENTS) })));
 function newExpedition() {
-  const base = ['m1', 'm1', 'm1', 'm1', 'm2', 'm2', 'm3', 'atk1', 'def1'];
+  const base = ['m1', 'm1', 'm1', 'm1', 'm2', 'm2', 'm3', 'atk1', 'atk1', 'def1', 'def1'];
   for (let i = 0; i < CFG.addAtk; i++) base.push('atk1');
   for (let i = 0; i < CFG.addDef; i++) base.push('def1');
   G = { hp: 20, maxHp: 20, limit: CFG.limit, gold: 0, rooms: 0, kills: 0, battles: 0,
@@ -838,10 +838,14 @@ async function unknownRoom() {
     advResult(`<p class="big" style="color:#a8d0e0">떠도는 영혼</p><p>영혼이 주머니를 뒤적였어요.<br><b>${esc(T[old.id].name)}</b> → <b style="color:var(--BRL)">${esc(T[nu.id].name)}</b><br><small>${esc(T[nu.id].desc)}</small></p>${B_('계속', 'ok')}`, { ok: done });
   }
 }
+// 일반 몬스터 조합 (1층): 아래 7가지 중에서만 고른다. 사제 2마리·주술사 2마리 조합은 나오지 않는다.
+const GROUPS_F1 = [['warrior'], ['hexer'], ['healer'], ['warrior', 'healer'], ['warrior', 'hexer'], ['warrior', 'warrior'], ['warrior', 'hexer', 'healer']];
+// 줄(출발=1줄, 보스=10줄)에 따라 마릿수 확률이 바뀐다: [1마리, 2마리, 3마리]
+const SIZE_BY_ROW = r => r <= 1 ? [1, 0, 0] : r <= 3 ? [.75, .25, 0] : r <= 6 ? [.25, .5, .25] : [0, .25, .75];
 function rollGroup() {
-  const types = ['warrior', 'hexer', 'healer'];
-  const n = Math.random() < .25 ? 2 : 1;
-  return Array.from({ length: n }, () => { const t = pick(types); return { type: t, hp: MON[t].max }; });
+  const n = G && G.map && G.map.nodes[G.pos], w = SIZE_BY_ROW(n ? n.r : 1);
+  let x = Math.random(), size = 1; if (x >= w[0]) size = x < w[0] + w[1] ? 2 : 3;
+  return pick(GROUPS_F1.filter(g => g.length === size)).map(t => ({ type: t, hp: MON[t].max }));
 }
 function campRoom() {
   const heal = Math.min(6, G.maxHp - G.hp);
@@ -881,7 +885,7 @@ function startBossIntro() {
   roomCard(`<h2>고블린 왕</h2><p>도망칠 수 없어요. 이기면 1층을 깨요.</p><p style="color:#e0d4bc"><b>약탈</b>: 2턴마다 전투 주머니의 공격 토큰 1개를 훔쳐 보물 더미에 쌓아요. 한 턴에 피해 5 이상을 주면 1개를 되찾아요.</p>${join.length ? `<p style="color:#ff8a7a">도망쳤던 고블린 ${join.reduce((a, t) => a + t.chase.filter(m => m.hp > 0).length, 0)}마리가 함께 나와요.</p>` : ''}<div class="row"><button class="btn main" data-act="fight" type="button">보스전 시작</button></div>`);
   bindActs($('#roomCard'), { fight: () => {
     const group = [{ type: 'king', hp: 25 }];
-    for (const t of join) { for (const m of t.chase) if (m.hp > 0 && group.length < 4) group.push({ ...m }); G.adv.splice(G.adv.indexOf(t), 1); }
+    for (const t of join) { for (const m of t.chase) if (m.hp > 0 && group.length < 4 && !(m.type === 'healer' && group.some(g => g.type === 'healer'))) group.push({ ...m }); G.adv.splice(G.adv.indexOf(t), 1); }
     closeRoom(); startBattle(group, { kind: 'boss' });
   } });
 }
@@ -910,7 +914,7 @@ function startBattle(group, opts) {
   show('battleScr');
   busy = false;
   newTurn();
-  if (B.ambush) (async () => { busy = true; renderButtons(); banner('매복! 몬스터가 먼저 공격한다'); await wait(900); await enemyPhase(0); busy = false; if (G.hp <= 0) return loseBattle(); planIntents(); renderBattle(false); })();
+  if (B.ambush) (async () => { busy = true; renderButtons(); banner('매복! 몬스터가 먼저 공격한다'); await wait(900); B.ambushing = true; await enemyPhase(0); B.ambushing = false; B.bag = shuffle(baseBag()); busy = false; if (G.hp <= 0) return loseBattle(); planIntents(); renderBattle(false); })();
 }
 const alive = () => B.enemies.filter(e => e.hp > 0);
 function baseBag() { return G.combatBag.filter(t => !B.stolen.includes(t)).concat(B.curses); }
@@ -1285,6 +1289,7 @@ async function playerAttack(total) {
 }
 async function enemyPhase(def) {
   let block = def;
+  if (!B.ambushing && B.curses.length) { B.curses = []; floatText(PX(), 150, '저주가 풀렸다', '#c8a0ff', true); }
   for (const e of B.enemies) {
     if (e.hp <= 0 || !e.intent) continue;
     await wait(300);
@@ -1420,12 +1425,12 @@ $('#torches').innerHTML = [120, 1160].map(x => `<circle cx="${x}" cy="200" r="90
   place();
 }
 renderSetup();
-window.__t = { speed: v => { SPEED = v; }, mute: v => { muted = v; }, G: () => G, B: () => B, busy: () => busy, CFG, T, drawAt: i => drawToken(i),
+window.__t = { rollGroup: () => rollGroup(), startBattle: (g, o) => startBattle(g, o), bossIntro: () => startBossIntro(), speed: v => { SPEED = v; }, mute: v => { muted = v; }, G: () => G, B: () => B, busy: () => busy, CFG, T, drawAt: i => drawToken(i),
   startRun, enterNode, nextNodes, advPickRandom, advOpen: () => advOpen, quickDraw, stop, flee, openBag, pickRandom, isOpen: () => bagOpen, bodies: () => bodies, resolve };
 }
 
 /* ---- new-version notice: compares BUILD with version.txt next to index.html ---- */
-const BUILD = '20261202170158';
+const BUILD = '20261202173134';
 (function () {
   if (!/^https?:$/.test(location.protocol)) return;
   const base = location.href.split(/[?#]/)[0].replace(/[^/]*$/, '');
