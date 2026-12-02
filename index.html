@@ -589,7 +589,7 @@ function tokenCard(id, attrs = '') {
 /* ================= monsters ================= */
 const MON = {
   warrior: { name: '고블린 전사', type: '공격형', max: 12, atk: 2, col: '#4e6a3a' },
-  hexer: { name: '고블린 샤먼', type: '저주형', max: 10, atk: 1, col: '#5a4a6e' },
+  hexer: { name: '고블린 주술사', type: '저주형', max: 10, atk: 1, col: '#5a4a6e' },
   healer: { name: '고블린 사제', type: '회복형', max: 10, atk: 1, col: '#5e7a40' },
   king: { name: '고블린 왕', type: '보스', max: 25, atk: 3, col: '#6a7a2a', boss: true },
   mimic: { name: '미믹', type: '공격형', max: 14, atk: 3, col: '#a06a30' }
@@ -691,6 +691,25 @@ function renderMap() {
   }).join('');
   $$('#nodes .node.next').forEach(b => b.addEventListener('click', () => { ensureAudio(); enterNode(b.dataset.node); }));
   renderMapPanels();
+  saveRun();
+}
+/* ---- save: written at every map checkpoint (after each room / battle), cleared when the run ends ---- */
+const SAVE_KEY = 'pouchbound-run-v1';
+function saveRun() {
+  if (!G || G.busy || G.result || G.hp <= 0) return;
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify({ v: 1, t: Date.now(), uid: UID, cfg: { ...CFG }, g: { ...G, visited: [...G.visited] } })); } catch (e) { }
+}
+function clearSave() { try { localStorage.removeItem(SAVE_KEY); } catch (e) { } }
+function readSave() {
+  try { const d = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null'); if (!d || d.v !== 1 || !d.g || !d.g.map) return null; return d; } catch (e) { return null; }
+}
+function loadRun() {
+  const d = readSave(); if (!d) return false;
+  Object.assign(CFG, d.cfg || {});
+  G = { ...d.g, visited: new Set(d.g.visited), busy: false, result: null };
+  UID = Math.max(UID, d.uid || 1);
+  ensureAudio(); closeRoom(); show('mapScr'); renderMap();
+  return true;
 }
 function advRows() {
   const lm = G.adv.filter(t => t.k === 'monster').length, le = G.adv.length - lm;
@@ -754,7 +773,7 @@ function openAdv() {
   renderAdvComp();
   if (0) $('#advComp').innerHTML = `<h3>신의 주머니<span>남음 / 전체</span></h3>${c.rows}<div class="risk"><span>남은 시련 <b style="color:#ff8a6a;font-family:Cinzel,serif">${c.left}</b>개${c.chased ? ` · 추격 ${c.chased}` : ''}</span></div>`;
   $('#advBottom').textContent = `지난 방 ${G.rooms - 1}개 · 신의 주머니에서 꺼낸 시련은 이번 탐사 동안 돌아오지 않아요`;
-  $('#advCoins').innerHTML = ''; advBodies = []; advSimT = 0; SFX.rustle();
+  $('#advCoins').innerHTML = ''; clearAdvLeftovers(); advBodies = []; advSimT = 0; SFX.rustle();
   shuffle(G.adv.slice()).forEach((tok, k) => newBody(advBodies, $('#advCoins'), tok, k, advSimT, ADV_BACK, advPick, .62));
   placeList(advBodies, advSimT); startLoop();
   return new Promise(res => { advResolve = res; });
@@ -771,11 +790,12 @@ async function advPick(b) {
   tok.k === 'monster' || tok.k === 'trap' ? tone(140, .2, 'sawtooth', .1, .6) : tone(780, .1, 'triangle', .12);
   renderMapPanels();
   await wait(250);
-  setTimeout(() => { if (!advOpen) return; for (const o of advBodies) if (o !== b) o.el.remove(); $('#advOv .stage').appendChild(b.el); playCloseSeq($('#advOv'), $('#abArt')); }, 500 / SPEED);
+  setTimeout(() => { if (!advOpen || !advBodies.includes(b)) return; for (const o of advBodies) if (o !== b) o.el.remove(); $('#advOv .stage').appendChild(b.el); playCloseSeq($('#advOv'), $('#abArt')); }, 500 / SPEED);
   const r = advResolve; advResolve = null; if (r) r(tok);
 }
 function advPickRandom() { if (!advOpen || advPicking) return; const free = advBodies.filter(b => !b.held && b.at <= advSimT); if (free.length) advPick(pick(free)); }
-function closeAdv() { advOpen = false; $('#advOv').classList.remove('on', 'seqOpen', 'seqClose'); $('#advCoins').innerHTML = ''; advBodies = []; }
+function clearAdvLeftovers() { $$('#advOv .stage > .bcoin').forEach(el => el.remove()); }
+function closeAdv() { advOpen = false; $('#advOv').classList.remove('on', 'seqOpen', 'seqClose'); $('#advCoins').innerHTML = ''; clearAdvLeftovers(); advBodies = []; }
 function advResult(html, acts) { $('#advCap').classList.remove('go'); const r = $('#advRes'); r.innerHTML = html; bindActs(r, acts); }
 async function unknownRoom() {
   if (!G.adv.length) { G.adv = advBase(); G.advTotal = { monster: G.advTotal.monster + 5, event: G.advTotal.event + 3 }; }  // 비면 신이 주머니를 다시 채운다
@@ -870,6 +890,7 @@ $('#retBtn').addEventListener('click', () => { if (!G.busy) endRun('return'); })
 /* ================= battle ================= */
 let busy = false, beatTimer = null;
 function startBattle(group, opts) {
+  ['#stamp', '#curseFx'].forEach(s => { const el = $(s); if (el) el.classList.remove('go'); });
   G.battles++;
   const xs = { 1: [900], 2: [800, 1010], 3: [700, 870, 1040], 4: [620, 780, 940, 1100] }[group.length];
   const w = group.length >= 4 ? 156 : group.length === 3 ? 170 : 190;
@@ -1331,6 +1352,7 @@ function flee() {
 
 /* ================= end ================= */
 function endRun(kind) {
+  clearSave();
   G.result = kind; G.busy = true; setDanger();
   if (beatTimer) { clearInterval(beatTimer); beatTimer = null; }
   closeRoom();
@@ -1369,6 +1391,9 @@ document.addEventListener('keydown', e => {
 });
 function fit() { const s = Math.min(innerWidth / 1280, innerHeight / 720); $('#wrap').style.transform = `scale(${s})`; }
 addEventListener('resize', fit); fit();
+/* one-shot battle stamps: drop the class when the animation ends so re-showing the screen can't replay them */
+['#stamp', '#curseFx'].forEach(sel => { const el = $(sel); if (el) ['animationend', 'animationcancel'].forEach(ev => el.addEventListener(ev, e => { if (e.target === el) el.classList.remove('go'); })); });
+
 /* ---- pre-decode art while the player is on the title screen ---- */
 const PRE_IMGS = window.__preImgs = [];
 setTimeout(() => { for (const o of [ART, MAPI]) for (const k in o) { const v = o[k]; if (typeof v !== 'string' || !/^(blob:|data:image)/.test(v)) continue; const i = new Image(); i.src = v; PRE_IMGS.push(i); if (i.decode) i.decode().catch(() => {}); } }, 600);
@@ -1385,7 +1410,7 @@ $('#torches').innerHTML = [120, 1160].map(x => `<circle cx="${x}" cy="200" r="90
     const s = $('#tSpark'); s.style.left = (left + w - 12) + 'px'; s.style.top = (top - 14) + 'px'; };
   const sel = i => { btns[cur].classList.remove('on'); cur = (i + btns.length) % btns.length; btns[cur].classList.add('on'); place(); };
   const toast = msg => { const t = $('#tToast'); t.textContent = msg; t.classList.add('go'); clearTimeout(tt); tt = setTimeout(() => t.classList.remove('go'), 2200); };
-  const act = { start: () => { ensureAudio(); SFX.step(); show('setup'); renderSetup(); }, cont: () => toast('No saved run yet'), set: () => toast('Settings are not ready yet'), exit: () => toast('Close the browser tab to quit') };
+  const act = { start: () => { ensureAudio(); SFX.step(); show('setup'); renderSetup(); }, cont: () => { if (!loadRun()) toast('No saved run yet'); }, set: () => toast('Settings are not ready yet'), exit: () => toast('Close the browser tab to quit') };
   btns.forEach((b, i) => { b.addEventListener('pointerenter', () => { if (i !== cur) sel(i); }); b.addEventListener('focus', () => { if (i !== cur) sel(i); }); b.addEventListener('click', () => { if (i !== cur) sel(i); act[b.dataset.t](); }); });
   document.addEventListener('keydown', e => {
     if (!$('#titleScr').classList.contains('on')) return;
@@ -1400,7 +1425,7 @@ window.__t = { speed: v => { SPEED = v; }, mute: v => { muted = v; }, G: () => G
 }
 
 /* ---- new-version notice: compares BUILD with version.txt next to index.html ---- */
-const BUILD = '20261202162459';
+const BUILD = '20261202170158';
 (function () {
   if (!/^https?:$/.test(location.protocol)) return;
   const base = location.href.split(/[?#]/)[0].replace(/[^/]*$/, '');
